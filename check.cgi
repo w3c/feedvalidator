@@ -27,12 +27,13 @@ from feedvalidator.logging import Info, Warning, Error, ValidationFailure
 from feedvalidator.logging import TYPE_ATOM_ENTRY, TYPE_OPENSEARCH, TYPE_XRD
 from feedvalidator.logging import TYPE_APP_SERVICE, TYPE_APP_CATEGORIES
 
+def readTemplate(templateFile):
+    with open(os.path.join(WEBDIR, 'templates', templateFile)) as fsock:
+        return fsock.read()
+
 def applyTemplate(templateFile, params={}):
     params['CSSURL'] = CSSURL
-    fsock = open(os.path.join(WEBDIR, 'templates', templateFile))
-    data = fsock.read() % params
-    fsock.close()
-    return data
+    return readTemplate(templateFile) % params
 
 def sanitizeURL(url):
     # Allow feed: URIs, as described by draft-obasanjo-feed-URI-scheme-02
@@ -64,18 +65,19 @@ def escapeURL(url):
 import feedvalidator.formatter.text_html
 
 def buildCodeListing(events, rawdata, url):
-    # print feed
-    codelines = []
-    linenum = 1
-    linesWithErrors = [e.params.get('line', 0) for e in events]
-    for line in rawdata.split('\n'):
-        line = feedvalidator.formatter.text_html.escapeAndMark(line)
-        if not line: line = '&nbsp;'
-        linetype = linenum in linesWithErrors and "b" or "a"
-        codelines.append(applyTemplate('code_listing_line.tmpl', {"line":line, "linenum":linenum, "linetype":linetype}))
-        linenum += 1
-    codelisting = "".join(codelines)
-    return applyTemplate('code_listing.tmpl', {"codelisting":codelisting, "url":escapeURL(url)})
+    # Stream the rows between the two parts of the template. The CGI loop
+    # adds a newline to each chunk it prints.
+    header, footer = readTemplate('code_listing.tmpl').split('%(codelisting)s')
+    lineTemplate = readTemplate('code_listing_line.tmpl').removesuffix('\n')
+    yield header.removesuffix('\n') % {'url': escapeURL(url)}
+
+    linesWithErrors = {e.params.get('line', 0) for e in events}
+    # Like split('\n'), including a final empty line, without building a list.
+    for linenum, match in enumerate(re.finditer(r'^.*$', rawdata, re.MULTILINE), 1):
+        line = feedvalidator.formatter.text_html.escapeAndMark(match.group())
+        yield lineTemplate % {'line': line or '&nbsp;', 'linenum': linenum,
+                              'linetype': 'b' if linenum in linesWithErrors else 'a'}
+    yield footer
 
 def yieldEventList(output):
   errors, warnings = output.getErrors(), output.getWarnings()
@@ -316,8 +318,7 @@ def checker_app(environ, start_response):
                         for item in yieldEventList(output):
                             yield item
 
-                    # print code listing
-                        yield buildCodeListing(validationData['events'], validationData['rawdata'], url)
+                        yield from buildCodeListing(validationData['events'], rawdata, url)
 
                 # As long as there were no errors, show that the feed is valid
                 if msc != Error:
